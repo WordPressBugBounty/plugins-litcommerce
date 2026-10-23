@@ -1,4 +1,4 @@
-=== LitCommerce: Multi-channel Selling Tool For WooCommerce ===
+=== LitCommerce: Sell on eBay, Etsy, Amazon, TikTok Shop, Walmart & more from WooCommerce ===
 Author URI: https://www.litcommerce.com
 Contributors: LitCommerce
 Tags: WooCommerce, Amazon, eBay, Etsy, TikTok
