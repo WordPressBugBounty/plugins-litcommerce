@@ -13,6 +13,10 @@ class LitCommerce_EnsureWooCommerceActive implements LitCommerce_Automation
 			return new LitCommerce_Result_Object(true);
 		}
 
+		if (!current_user_can('activate_plugins')) {
+			return new LitCommerce_Result_Object(false, __('WooCommerce is not activated and you do not have permission to activate plugins.', 'litcommerce'));
+		}
+
 		activate_plugin('woocommerce/woocommerce.php');
 		delete_transient('_wc_activation_redirect');
 

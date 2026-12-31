@@ -2,7 +2,7 @@
 /*
 Plugin Name: LitCommerce: Multi-channel Selling Tool For WooCommerce
 Description: Helps you easily integrate your WooCommerce store with LitCommerce.
-Version: 1.3.7
+Version: 1.3.9
 Author: LitCommerce
 Author URI: https://litcommerce.com
 License: GPL2
@@ -58,6 +58,18 @@ class LitCommercePlugin {
     }
 
 	function integrate() {
+        // Every step changes the site or returns API keys, so verify the user and the nonce before running any of them.
+        // Failures answer with HTTP 200 and a result object because litcommerce.js JSON.parses the response.
+        if (!current_user_can('manage_options')) {
+            echo json_encode(new LitCommerce_Result_Object(false, __('You do not have permission to run the LitCommerce integration.', 'litcommerce')));
+            exit();
+        }
+        $nonce = isset($_POST['litcommerce_nonce']) ? sanitize_text_field(wp_unslash($_POST['litcommerce_nonce'])) : '';
+        if (!wp_verify_nonce($nonce, 'litcommerce_integrate')) {
+            echo json_encode(new LitCommerce_Result_Object(false, __('Your session has expired. Please reload the page and try again.', 'litcommerce')));
+            exit();
+        }
+
         $stepIndex = filter_input( INPUT_POST, 'step', FILTER_SANITIZE_NUMBER_INT );
 		$result = $this->runStep($stepIndex);
 
@@ -82,11 +94,14 @@ class LitCommercePlugin {
 	}
 
 	function enqueueScripts() {
+        // Use the plugin version so browsers drop the cached script after an update.
+        $plugin_data = get_file_data(__FILE__, ['Version' => 'Version']);
+
         wp_enqueue_script(
                 'litcommerce-js',
                 plugin_dir_url(__FILE__) . 'js/litcommerce.js',
                 array('jquery'),
-                '0.1',
+                $plugin_data['Version'],
                 false
         );
 
@@ -94,7 +109,7 @@ class LitCommercePlugin {
 			'litcommerce-css',
 			plugin_dir_url(__FILE__) . 'css/styles.css',
 			array(),
-			'0.1'
+			$plugin_data['Version']
 		);
 	}
 
@@ -136,6 +151,7 @@ class LitCommercePlugin {
 					<?php } ?>
                 </ul>
                 <form method="post" action="<?php echo esc_url(admin_url('admin.php')); ?>" novalidate="novalidate">
+					<?php wp_nonce_field('litcommerce_integrate', 'litcommerce_nonce'); ?>
                     <p class="submit">
                         <input type="hidden" name="action" value="litcommerce_integrate"/>
                         <input type="hidden" name="step" value="0"/>
@@ -505,8 +521,13 @@ function litc_woocommerce_hidden_order_itemmeta( $arr ) {
 }
 
 add_filter('woocommerce_hidden_order_itemmeta', 'litc_woocommerce_hidden_order_itemmeta', 10, 1);
+// The litc_custom_tax_* parameters are sent by LitCommerce when it writes orders through the API. They change the tax
+// of the current request, so honour them only for a user who is allowed to edit orders.
+function litc_can_override_tax() {
+	return current_user_can('edit_shop_orders');
+}
 function litc_woocommerce_find_rates( $matched_tax_rates ) {
-	if (litc_get_params('from_litc') == 1 && litc_get_params('litc_custom_tax_rate')) {
+	if (litc_get_params('from_litc') == 1 && litc_get_params('litc_custom_tax_rate') && litc_can_override_tax()) {
 		return [
 			0 => [
 				'rate' => litc_get_params('litc_custom_tax_rate'),
@@ -527,7 +548,7 @@ function litc_woocommerce_find_rates( $matched_tax_rates ) {
 
 add_filter('woocommerce_find_rates', 'litc_woocommerce_find_rates', 10, 3);
 function litc_woocommerce_rate_label( $rate_name ) {
-	if ($litc_custom_tax_label = litc_get_params('litc_custom_tax_label')) {
+	if (($litc_custom_tax_label = litc_get_params('litc_custom_tax_label')) && litc_can_override_tax()) {
 		return $litc_custom_tax_label;
 	}
 	return $rate_name;
@@ -626,34 +647,58 @@ function litc_generate_random_string($length = 10) {
 
     return $randomString;
 }
+// Audio in an MP4 container (.m4a, some .mp3 recordings) is often detected as video/mp4. WordPress 7.2 accepts it,
+// older versions reject it on sideload, so apply the same exception here.
+function litc_allow_audio_in_mp4_container($data, $file, $filename, $mimes, $real_mime = null) {
+    if (empty($data['type']) && in_array($real_mime, ['video/mp4', 'video/3gpp'], true)) {
+        $filetype = wp_check_filetype($filename, $mimes);
+        if ($filetype['type'] === 'audio/mpeg') {
+            $data['ext'] = $filetype['ext'];
+            $data['type'] = $filetype['type'];
+        }
+    }
+    return $data;
+}
 function litc_upload_image_from_url($image_url) {
-    $upload_dir = wp_upload_dir();
-    $image_data = file_get_contents($image_url);
-
-    if (!$image_data) {
-        return new WP_Error('image_fetch_failed', 'Could not fetch image from URL.');
+    if (!is_string($image_url) || !in_array(strtolower((string) wp_parse_url($image_url, PHP_URL_SCHEME)), ['http', 'https'], true)) {
+        return new WP_Error('invalid_image_url', 'Only http and https URLs are allowed.');
     }
 
-    $filename = basename($image_url);
-    $filename = time() . '_' .explode('?', $filename)[0];
-    if(strlen($filename) > 200){
-        $filename_exp = explode('.', $filename);
-        $filename = litc_generate_random_string(5) . time() . '.' . end($filename_exp);
-    }
-    $file_path = $upload_dir['path'] . '/' . $filename;
-
-    file_put_contents($file_path, $image_data);
-
-    $filetype = wp_check_filetype($filename, null);
-
+    // Check the file type before anything is written to disk. The name comes from the URL path, without the query string.
+    $filename = sanitize_file_name(wp_basename((string) wp_parse_url($image_url, PHP_URL_PATH)));
+    $filetype = wp_check_filetype($filename);
     if (!$filetype['type']) {
         return new WP_Error('invalid_image_type', 'Invalid image type.');
     }
 
+    $filename = time() . '_' . $filename;
+    if(strlen($filename) > 200){
+        $filename = litc_generate_random_string(5) . time() . '.' . $filetype['ext'];
+    }
+
+    require_once(ABSPATH . 'wp-admin/includes/file.php');
+    $tmp_file = download_url($image_url);
+    if (is_wp_error($tmp_file)) {
+        return new WP_Error('image_fetch_failed', 'Could not fetch image from URL.');
+    }
+
+    // wp_handle_sideload() also checks the file content against the extension.
+    $file = ['name' => $filename, 'type' => $filetype['type'], 'tmp_name' => $tmp_file];
+    add_filter('wp_check_filetype_and_ext', 'litc_allow_audio_in_mp4_container', 10, 5);
+    $sideload = wp_handle_sideload($file, ['test_form' => false]);
+    remove_filter('wp_check_filetype_and_ext', 'litc_allow_audio_in_mp4_container', 10);
+    if (!empty($sideload['error'])) {
+        wp_delete_file($tmp_file);
+        return new WP_Error('image_upload_failed', $sideload['error']);
+    }
+
+    $file_path = $sideload['file'];
+    $filename = wp_basename($file_path);
+
     $attachment_id = wp_insert_attachment(
         [
-            'guid' => $upload_dir['url'] . '/' . $filename,
-            'post_mime_type' => $filetype['type'],
+            'guid' => $sideload['url'],
+            'post_mime_type' => $sideload['type'],
             'post_title' => sanitize_file_name($filename),
             'post_content' => '',
             'post_status' => 'inherit',

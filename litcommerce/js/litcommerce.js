@@ -59,6 +59,7 @@ function litcommcerceLaunchStep(step ) {
 		url: litcommerceBaseUrl,
 		data: {
 			action: 'litcommerce_integrate',
+			litcommerce_nonce: jQuery( '#litcommerce-description input[name="litcommerce_nonce"]' ).val(),
 			step: currentStep
 		}
 	} ).always( litcommerceStepResponseHandler );

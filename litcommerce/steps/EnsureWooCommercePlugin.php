@@ -9,6 +9,10 @@ class LitCommerce_EnsureWooCommercePlugin implements LitCommerce_Automation
 
 	public function runStep()
 	{
+		if ($this->isPluginInstalled('woocommerce/woocommerce.php') === false && !current_user_can('install_plugins')) {
+			return new LitCommerce_Result_Object(false, __('WooCommerce is not installed and you do not have permission to install plugins.', 'litcommerce'));
+		}
+
 		$version = $this->ensureWooCommercePlugin();
 
 		if ($version === false) {
@@ -27,7 +31,7 @@ class LitCommerce_EnsureWooCommercePlugin implements LitCommerce_Automation
 		}
 
 		$this->installWooCommerce();
-		$pluginInstalled = $this->isPluginInstalled('woocommerce/woocommerce.php')('woocommerce/woocommerce.php');
+		$pluginInstalled = $this->isPluginInstalled('woocommerce/woocommerce.php');
 
 		if ($pluginInstalled !== false) {
 			return $pluginInstalled['Version'];
